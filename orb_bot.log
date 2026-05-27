@@ -1,0 +1,13 @@
+2026-03-29 14:10:47,913 [INFO] ╔══════════════════════════════════════════╗
+2026-03-29 14:10:47,914 [INFO] ║        ORB FUTURES BOT – Binance         ║
+2026-03-29 14:10:47,914 [INFO] ╚══════════════════════════════════════════╝
+2026-03-29 14:10:47,924 [INFO] Mode TESTNET activé
+2026-03-29 14:10:47,924 [INFO] DRY RUN activé – aucun ordre ne sera passé
+2026-03-29 14:10:49,710 [INFO] Symbole: BTC/USDT:USDT | TF: 5m | Levier: 5x
+2026-03-29 14:10:49,710 [INFO] Session: 13:00 – 21:00 UTC
+2026-03-29 14:10:49,711 [INFO] ORB duration: 30 min | RR: 1:2.0 | Risque: 10.0%
+2026-03-29 14:10:49,711 [INFO] ═══ Nouvelle session : 2026-03-29 ═══
+2026-03-29 14:10:49,711 [INFO] Construction du range ORB... (1150s restantes)
+2026-03-29 14:15:49,712 [INFO] Construction du range ORB... (850s restantes)
+2026-03-29 14:15:54,513 [INFO] Arrêt du bot demandé (Ctrl+C)
+2026-03-29 14:15:54,514 [INFO] Bot arrêté proprement.

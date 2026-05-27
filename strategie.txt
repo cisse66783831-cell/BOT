@@ -1,0 +1,633 @@
+// This Pine Script™ code is subject to the terms of the Mozilla Public License 2.0 at https://mozilla.org/MPL/2.0/
+// © DCA EDGE
+
+//@version=6
+strategy("DCA EDGE - Multi Strategy", overlay=true, default_qty_type=strategy.cash, default_qty_value=100, initial_capital=100000, currency=currency.USD, calc_on_every_tick=false, pyramiding=999, process_orders_on_close=true)
+
+// ──────────────────────────────────────────────────────────────────────────────
+// STRATEGIE SELECTION
+// ──────────────────────────────────────────────────────────────────────────────
+strategyChoice = input.string("1 - DCA Mensuel Classique", title="Stratégie", options=[
+     "1 - DCA Mensuel Classique",
+     "2 - DCA Hebdomadaire",
+     "3 - DCA Journalier",
+     "4 - DCA RSI Oversold",
+     "5 - DCA MACD Oversold",
+     "6 - DCA Fear & Greed",
+     "7 - DCA Bollinger",
+     "8 - DCA Supertrend",
+     "9 - DCA Hash Ribbons",
+     "10 - DCA Volatility-Adjusted (ATR)",
+     "11 - DCA Williams %R",
+     "12 - DCA Stochastic",
+     "13 - Value Averaging",
+     "14 - Shannon Rebalancing",
+     "15 - DCA MM200 Trend"],
+     group="⚙️ Sélection de Stratégie")
+
+// ──────────────────────────────────────────────────────────────────────────────
+// PARAMETRES GENERAUX
+// ──────────────────────────────────────────────────────────────────────────────
+montantMensuel = input.float(100.0, title="Budget mensuel ($)", minval=1, step=10, group="💰 Budget")
+webhookMessage = input.string("", title="Message Webhook (pour automation)", group="🔔 Alerte Webhook", tooltip="Laissez vide ou entrez votre JSON pour automatiser via webhook.")
+
+// ──────────────────────────────────────────────────────────────────────────────
+// FILTRE DE DATES (BACKTEST)
+// ──────────────────────────────────────────────────────────────────────────────
+useDateFilter  = input.bool(true, title="Activer le filtre de dates", group="📆 Période de Backtest")
+dateDebut      = input.time(timestamp("2024-11-01"), title="Date de début", group="📆 Période de Backtest")
+dateFin        = input.time(timestamp("2026-11-01"), title="Date de fin", group="📆 Période de Backtest")
+
+dansLaPeriode = useDateFilter ? (time >= dateDebut and time <= dateFin) : true
+
+bgcolor(useDateFilter and dansLaPeriode ? color.new(color.blue, 93) : na, title="Zone de Backtest")
+
+isDebutPeriode = useDateFilter and time >= dateDebut and time[1] < dateDebut
+isFinPeriode   = useDateFilter and time >= dateFin and time[1] < dateFin
+
+if isDebutPeriode
+    line.new(bar_index, low, bar_index, high, extend=extend.both, color=color.new(color.blue, 20), width=2, style=line.style_dashed)
+    label.new(bar_index, high, "▶ DÉBUT", style=label.style_label_down, color=color.new(color.blue, 20), textcolor=color.white, size=size.small)
+
+if isFinPeriode
+    line.new(bar_index, low, bar_index, high, extend=extend.both, color=color.new(color.blue, 20), width=2, style=line.style_dashed)
+    label.new(bar_index, high, "◀ FIN", style=label.style_label_down, color=color.new(color.blue, 20), textcolor=color.white, size=size.small)
+
+// ──────────────────────────────────────────────────────────────────────────────
+// STRATEGIES DCA
+// ──────────────────────────────────────────────────────────────────────────────
+jourDCA = input.int(1, title="Jour du DCA", minval=1, maxval=28, step=1, group="📅 Stratégie 1 - DCA Mensuel", tooltip="Choisissez le jour du mois pour votre achat DCA (1 à 28)")
+jourSemaineDCA = input.string("Lundi", title="Jour du DCA hebdo", options=["Lundi", "Mardi", "Mercredi", "Jeudi", "Vendredi", "Samedi", "Dimanche"], group="📅 Stratégie 2 - DCA Hebdomadaire", tooltip="Choisissez le jour de la semaine pour votre achat DCA")
+rsiLength = input.int(14, title="RSI Length", minval=2, group="📉 Stratégie 4 - DCA RSI")
+rsiOversold = input.float(30.0, title="Seuil Survente", minval=1, maxval=50, step=0.5, group="📉 Stratégie 4 - DCA RSI")
+macdFastLength = input.int(12, title="MACD Fast Length", minval=1, group="📉 Stratégie 5 - DCA MACD")
+macdSlowLength = input.int(26, title="MACD Slow Length", minval=2, group="📉 Stratégie 5 - DCA MACD")
+macdSignalLength = input.int(9, title="MACD Signal Length", minval=1, group="📉 Stratégie 5 - DCA MACD")
+macdOversoldLevel = input.float(0.0, title="Seuil Oversold MACD", step=0.1, group="📉 Stratégie 5 - DCA MACD", tooltip="Le signal d'achat se déclenche quand MACD recross haussier sous ce seuil.")
+fearGreedThreshold = input.float(20.0, title="Seuil Fear & Greed", minval=0, maxval=100, step=0.5, group="😨 Stratégie 6 - Fear & Greed", tooltip="Achat quand Fear & Greed est en dessous de ce seuil.")
+fgiShortLen = input.int(30, title="FGI Short Lookback", minval=5, maxval=100, group="😨 Stratégie 6 - Fear & Greed")
+fgiLongLen = input.int(90, title="FGI Long Lookback", minval=20, maxval=365, group="😨 Stratégie 6 - Fear & Greed")
+fgiSmoothLen = input.int(1, title="FGI Smoothing EMA", minval=1, maxval=21, group="😨 Stratégie 6 - Fear & Greed")
+bbLength = input.int(20, title="BB Length", minval=2, group="📉 Stratégie 7 - Bollinger")
+bbMult = input.float(2.0, title="BB Multiplier", minval=0.1, step=0.1, group="📉 Stratégie 7 - Bollinger")
+stAtrPeriod = input.int(10, title="Supertrend ATR Length", minval=1, group="📉 Stratégie 8 - Supertrend")
+stFactor = input.float(3.0, title="Supertrend Factor", minval=0.01, step=0.01, group="📉 Stratégie 8 - Supertrend")
+stFlipCashMode = input.bool(false, title="Mode Buy/Sell à chaque flip", group="📉 Stratégie 8 - Supertrend")
+stLongShortMode = input.bool(false, title="Mode Long/Short à chaque flip", group="📉 Stratégie 8 - Supertrend")
+hrSource = input.symbol("GLASSNODE:BTC_HASHRATE", title="Hash Rate Source", group="📉 Stratégie 9 - Hash Ribbons")
+hrShortLen = input.int(30, title="Hash Rate Short SMA", minval=1, group="📉 Stratégie 9 - Hash Ribbons")
+hrLongLen = input.int(60, title="Hash Rate Long SMA", minval=2, group="📉 Stratégie 9 - Hash Ribbons")
+vaMinInvestPct = input.float(25.0, title="VA Plancher mensuel (%)", minval=0, maxval=100, step=5, group="📉 Stratégie 13 - Value Averaging", tooltip="Pour éviter de ne rien investir pendant longtemps: investissement minimum mensuel en % du budget.")
+atrAdjLen = input.int(14, title="ATR Length", minval=1, group="📉 Stratégie 10 - Volatility ATR")
+atrAdjBaselineLen = input.int(100, title="ATR Baseline Lookback", minval=20, group="📉 Stratégie 10 - Volatility ATR")
+atrAdjPanicThreshold = input.float(1.4, title="Seuil Panic (x baseline)", minval=1.0, step=0.1, group="📉 Stratégie 10 - Volatility ATR")
+atrAdjEuphoriaThreshold = input.float(0.8, title="Seuil Euphorie (x baseline)", minval=0.1, maxval=1.0, step=0.05, group="📉 Stratégie 10 - Volatility ATR")
+atrAdjPanicMultiplier = input.float(1.8, title="Budget x en Panic", minval=1.0, step=0.1, group="📉 Stratégie 10 - Volatility ATR")
+atrAdjEuphoriaMultiplier = input.float(0.6, title="Budget x en Euphorie", minval=0.0, maxval=1.0, step=0.05, group="📉 Stratégie 10 - Volatility ATR")
+shannonTargetPct = input.float(50.0, title="Allocation BTC cible (%)", minval=10, maxval=90, step=5, group="📉 Stratégie 14 - Shannon")
+shannonAllowSell = input.bool(true, title="Autoriser ventes de rééquilibrage", group="📉 Stratégie 14 - Shannon")
+mm200Len = input.int(200, title="MM200 Length", minval=20, group="📉 Stratégie 15 - MM200 Trend")
+mm200MaType = input.string("SMA", title="MM200 - Type de moyenne (SMA/EMA)", options=["SMA", "EMA"], group="📉 Stratégie 15 - MM200 Trend", tooltip="Choisissez SMA ou EMA pour le trigger de tendance de la stratégie 15.")
+williamsLen = input.int(21, title="Williams %R Length", minval=1, group="📉 Stratégie 11 - Williams %R")
+williamsEmaLen = input.int(13, title="Williams EMA", minval=1, group="📉 Stratégie 11 - Williams %R")
+williamsOversoldLevel = input.float(-80.0, title="Seuil Survente", minval=-100, maxval=0, step=1, group="📉 Stratégie 11 - Williams %R")
+stochPeriodK = input.int(14, title="%K Length", minval=1, group="📉 Stratégie 12 - Stochastic")
+stochSmoothK = input.int(1, title="%K Smoothing", minval=1, group="📉 Stratégie 12 - Stochastic")
+stochPeriodD = input.int(3, title="%D Smoothing", minval=1, group="📉 Stratégie 12 - Stochastic")
+stochOversoldLevel = input.float(20.0, title="Seuil Survente", minval=0, maxval=50, step=0.5, group="📉 Stratégie 12 - Stochastic")
+
+isStrat1 = strategyChoice == "1 - DCA Mensuel Classique"
+isStrat2 = strategyChoice == "2 - DCA Hebdomadaire"
+isStrat3 = strategyChoice == "3 - DCA Journalier"
+isStrat4 = strategyChoice == "4 - DCA RSI Oversold"
+isStrat5 = strategyChoice == "5 - DCA MACD Oversold"
+isStrat6 = strategyChoice == "6 - DCA Fear & Greed"
+isStrat7 = strategyChoice == "7 - DCA Bollinger"
+isStrat8 = strategyChoice == "8 - DCA Supertrend"
+isStrat9 = strategyChoice == "9 - DCA Hash Ribbons"
+isStrat10 = strategyChoice == "13 - Value Averaging"
+isStrat11 = strategyChoice == "10 - DCA Volatility-Adjusted (ATR)"
+isStrat12 = strategyChoice == "14 - Shannon Rebalancing"
+isStrat13 = strategyChoice == "11 - DCA Williams %R"
+isStrat14 = strategyChoice == "12 - DCA Stochastic"
+isStrat15 = strategyChoice == "15 - DCA MM200 Trend"
+
+var float totalInvesti     = 0.0
+var float totalUnites      = 0.0
+var float prixMoyen        = 0.0
+var int   dernierMoisAchat = -1
+var int   derniereAnnee    = -1
+var int   compteurDCA      = 0
+var int   achatsHebdoMois  = 0
+var int   moisSuiviHebdo   = -1
+var int   anneeSuiviHebdo  = -1
+var int   dernierJourDaily = -1
+var int   dernierMoisDaily = -1
+var int   derniereAnneeDaily = -1
+var float cagnotteRSI = 0.0
+var int   moisBudgetRSI = -1
+var int   anneeBudgetRSI = -1
+var int   moisInvestRSI = -1
+var int   anneeInvestRSI = -1
+var float cagnotteMACD = 0.0
+var int   moisBudgetMACD = -1
+var int   anneeBudgetMACD = -1
+var int   moisInvestMACD = -1
+var int   anneeInvestMACD = -1
+var float cagnotteFGI = 0.0
+var int   moisBudgetFGI = -1
+var int   anneeBudgetFGI = -1
+var int   moisInvestFGI = -1
+var int   anneeInvestFGI = -1
+var float cagnotteBB = 0.0
+var int   moisBudgetBB = -1
+var int   anneeBudgetBB = -1
+var int   moisInvestBB = -1
+var int   anneeInvestBB = -1
+var float cagnotteST = 0.0
+var int   moisBudgetST = -1
+var int   anneeBudgetST = -1
+var int   moisInvestST = -1
+var int   anneeInvestST = -1
+var float cagnotteHR = 0.0
+var int   moisBudgetHR = -1
+var int   anneeBudgetHR = -1
+var int   moisInvestHR = -1
+var int   anneeInvestHR = -1
+var float cagnotteVA = 0.0
+var int   moisBudgetVA = -1
+var int   anneeBudgetVA = -1
+var float cagnotteATR = 0.0
+var int   moisBudgetATR = -1
+var int   anneeBudgetATR = -1
+var float valeurCibleVA = 0.0
+var int   moisTraiteVA = -1
+var int   anneeTraiteVA = -1
+var int   moisInvestATR = -1
+var int   anneeInvestATR = -1
+var float cashShannon = 0.0
+var int   moisBudgetShannon = -1
+var int   anneeBudgetShannon = -1
+var int   moisTraiteShannon = -1
+var int   anneeTraiteShannon = -1
+var float shannonFinalCash = na
+var float shannonFinalBtcValue = na
+var float cagnotteWilliams = 0.0
+var int   moisBudgetWilliams = -1
+var int   anneeBudgetWilliams = -1
+var int   moisInvestWilliams = -1
+var int   anneeInvestWilliams = -1
+var float cagnotteStoch = 0.0
+var int   moisBudgetStoch = -1
+var int   anneeBudgetStoch = -1
+var int   moisInvestStoch = -1
+var int   anneeInvestStoch = -1
+var float cashSupertrendFlow = 0.0
+var int   moisBudgetSupertrendFlow = -1
+var int   anneeBudgetSupertrendFlow = -1
+var float cashMM200 = 0.0
+var int   moisBudgetMM200 = -1
+var int   anneeBudgetMM200 = -1
+var float unitesVenduesFinal = 0.0
+var float prixDebutBacktest = na
+
+jourActuel = dayofmonth
+moisActuel = month
+anneeActuelle = year
+
+isJourDCA = jourActuel == jourDCA
+isLastChartBar = bar_index == last_bar_index
+isLastConfirmedHistoryBar = barstate.islastconfirmedhistory
+sortiePeriode = useDateFilter and not dansLaPeriode and dansLaPeriode[1]
+forceCloseAll = sortiePeriode or (useDateFilter and time >= dateFin) or isLastConfirmedHistoryBar or isLastChartBar
+nouveauJour = ta.change(time("D")) != 0
+
+if na(prixDebutBacktest) and dansLaPeriode and close > 0
+    prixDebutBacktest := close
+
+f_daysInMonth(y, m) =>
+    nextMonth = m == 12 ? 1 : m + 1
+    nextYear = m == 12 ? y + 1 : y
+    int((timestamp(nextYear, nextMonth, 1, 0, 0) - timestamp(y, m, 1, 0, 0)) / 86400000)
+
+// Reset du compteur hebdo à chaque nouveau mois
+if moisActuel != moisSuiviHebdo or anneeActuelle != anneeSuiviHebdo
+    achatsHebdoMois := 0
+    moisSuiviHebdo := moisActuel
+    anneeSuiviHebdo := anneeActuelle
+
+jourSemaineChoisi = switch jourSemaineDCA
+    "Lundi" => dayofweek.monday
+    "Mardi" => dayofweek.tuesday
+    "Mercredi" => dayofweek.wednesday
+    "Jeudi" => dayofweek.thursday
+    "Vendredi" => dayofweek.friday
+    "Samedi" => dayofweek.saturday
+    => dayofweek.sunday
+
+isJourHebdo = dayofweek == jourSemaineChoisi
+isJourDailyUnique = nouveauJour and (jourActuel != dernierJourDaily or moisActuel != dernierMoisDaily or anneeActuelle != derniereAnneeDaily)
+rsi = ta.rsi(close, rsiLength)
+rsiRecrossHaussier = ta.crossover(rsi, rsiOversold)
+[macdLine, macdSignal, _] = ta.macd(close, macdFastLength, macdSlowLength, macdSignalLength)
+macdRecrossHaussierOversold = ta.crossover(macdLine, macdSignal) and macdLine < macdOversoldLevel and macdSignal < macdOversoldLevel
+
+// Approximation du Fear & Greed Index (0-100)
+btcClose = request.security("BINANCE:BTCUSDT", timeframe.period, close)
+btcVol = request.security("BINANCE:BTCUSDT", timeframe.period, volume)
+btcHigh = request.security("BINANCE:BTCUSDT", timeframe.period, high)
+btcLow = request.security("BINANCE:BTCUSDT", timeframe.period, low)
+btcDom = request.security("BTC.D", timeframe.period, close)
+usdtDom = request.security("USDT.D", timeframe.period, close)
+
+clampFgi(v) => math.max(0.0, math.min(100.0, v))
+
+trueRange = btcHigh - btcLow
+volShort = ta.sma(trueRange / btcClose * 100, fgiShortLen)
+volLong = ta.sma(trueRange / btcClose * 100, fgiLongLen)
+volBaseline = (volShort + volLong) / 2
+volCurrent = ta.sma(trueRange / btcClose * 100, 7)
+volRatio = volBaseline != 0 ? (volCurrent / volBaseline) : 1.0
+volScore = clampFgi(100 - (volRatio - 0.5) * 60)
+
+maShort = ta.sma(btcClose, fgiShortLen)
+maLong = ta.sma(btcClose, fgiLongLen)
+devShort = maShort != 0 ? ((btcClose - maShort) / maShort * 100) : 0.0
+devLong = maLong != 0 ? ((btcClose - maLong) / maLong * 100) : 0.0
+devAvg = (devShort + devLong) / 2
+momScore = clampFgi(50 + devAvg * (50.0 / 30.0))
+
+volMaShort = ta.sma(btcVol, fgiShortLen)
+volMaLong = ta.sma(btcVol, fgiLongLen)
+volMaWeek = ta.sma(btcVol, 7)
+volAvgBase = (volMaShort + volMaLong) / 2
+volBuyRatio = volAvgBase != 0 ? (volMaWeek / volAvgBase) : 1.0
+priceDir = ta.sma(ta.change(btcClose), 7) > 0 ? 1.0 : -1.0
+volumeScore = clampFgi(50 + (volBuyRatio * priceDir) * 30)
+
+btcdMaShort = ta.sma(btcDom, fgiShortLen)
+btcdMaLong = ta.sma(btcDom, fgiLongLen)
+btcdMa = (btcdMaShort + btcdMaLong) / 2
+btcdDev = btcdMa != 0 ? ((btcDom - btcdMa) / btcdMa * 100) : 0.0
+btcdScore = clampFgi(50 - btcdDev * 8)
+
+usdtMaShort = ta.sma(usdtDom, fgiShortLen)
+usdtMaLong = ta.sma(usdtDom, fgiLongLen)
+usdtMa = (usdtMaShort + usdtMaLong) / 2
+usdtDev = usdtMa != 0 ? ((usdtDom - usdtMa) / usdtMa * 100) : 0.0
+stableScore = clampFgi(50 - usdtDev * 5)
+
+rawFgi = (volScore * 25 + momScore * 25 + volumeScore * 15 + btcdScore * 15 + stableScore * 20) / 100
+fgi = fgiSmoothLen > 1 ? ta.ema(rawFgi, fgiSmoothLen) : rawFgi
+bbBasis = ta.sma(close, bbLength)
+bbDev = ta.stdev(close, bbLength) * bbMult
+bbLower = bbBasis - bbDev
+[_, stDirection] = ta.supertrend(stFactor, stAtrPeriod)
+stFlipVert = stDirection[1] > stDirection and stDirection < 0
+
+// Hash Ribbons (signal BUY)
+hrShort = request.security(hrSource, "D", ta.sma(close, hrShortLen), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+hrLong = request.security(hrSource, "D", ta.sma(close, hrLongLen), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+s10 = request.security(syminfo.tickerid, "D", ta.sma(close, 10), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+s20 = request.security(syminfo.tickerid, "D", ta.sma(close, 20), gaps=barmerge.gaps_off, lookahead=barmerge.lookahead_off)
+capitulationHR = ta.crossunder(hrShort, hrLong)
+recoveredHR = ta.crossover(hrShort, hrLong)
+hashRibbonsBuy = (ta.crossover(s10, s20) and ta.barssince(recoveredHR) < ta.barssince(ta.crossunder(s10, s20)) and ta.barssince(recoveredHR) < ta.barssince(capitulationHR)) or (s10 > s20 and ta.crossover(hrShort, hrLong))
+
+// Volatility-adjusted DCA (ATR %)
+atrPctAdj = ta.atr(atrAdjLen) / close * 100
+atrPctAdjBaseline = ta.sma(atrPctAdj, atrAdjBaselineLen)
+isPanicATR = atrPctAdjBaseline > 0 and atrPctAdj > atrPctAdjBaseline * atrAdjPanicThreshold
+isEuphoriaATR = atrPctAdjBaseline > 0 and atrPctAdj < atrPctAdjBaseline * atrAdjEuphoriaThreshold
+atrBudgetMultiplier = isPanicATR ? atrAdjPanicMultiplier : isEuphoriaATR ? atrAdjEuphoriaMultiplier : 1.0
+
+// Williams %R
+williamsUpper = ta.highest(high, williamsLen)
+williamsLower = ta.lowest(low, williamsLen)
+williamsRange = williamsUpper - williamsLower
+williamsR = williamsRange != 0 ? 100 * (close - williamsUpper) / williamsRange : -50.0
+williamsEma = ta.ema(williamsR, williamsEmaLen)
+williamsRecrossHaussier = ta.crossover(williamsR, williamsOversoldLevel)
+
+// Stochastic
+stochK = ta.sma(ta.stoch(close, high, low, stochPeriodK), stochSmoothK)
+stochD = ta.sma(stochK, stochPeriodD)
+stochRecrossHaussier = ta.crossover(stochK, stochOversoldLevel)
+ma200Trigger = mm200MaType == "EMA" ? ta.ema(close, mm200Len) : ta.sma(close, mm200Len)
+isBullMM200 = close > ma200Trigger
+
+if isStrat4 and dansLaPeriode and (moisActuel != moisBudgetRSI or anneeActuelle != anneeBudgetRSI)
+    cagnotteRSI += montantMensuel
+    moisBudgetRSI := moisActuel
+    anneeBudgetRSI := anneeActuelle
+
+if isStrat5 and dansLaPeriode and (moisActuel != moisBudgetMACD or anneeActuelle != anneeBudgetMACD)
+    cagnotteMACD += montantMensuel
+    moisBudgetMACD := moisActuel
+    anneeBudgetMACD := anneeActuelle
+
+if isStrat6 and dansLaPeriode and (moisActuel != moisBudgetFGI or anneeActuelle != anneeBudgetFGI)
+    cagnotteFGI += montantMensuel
+    moisBudgetFGI := moisActuel
+    anneeBudgetFGI := anneeActuelle
+
+if isStrat7 and dansLaPeriode and (moisActuel != moisBudgetBB or anneeActuelle != anneeBudgetBB)
+    cagnotteBB += montantMensuel
+    moisBudgetBB := moisActuel
+    anneeBudgetBB := anneeActuelle
+
+if isStrat8 and dansLaPeriode and (moisActuel != moisBudgetST or anneeActuelle != anneeBudgetST)
+    cagnotteST += montantMensuel
+    moisBudgetST := moisActuel
+    anneeBudgetST := anneeActuelle
+
+if isStrat9 and dansLaPeriode and (moisActuel != moisBudgetHR or anneeActuelle != anneeBudgetHR)
+    cagnotteHR += montantMensuel
+    moisBudgetHR := moisActuel
+    anneeBudgetHR := anneeActuelle
+
+if isStrat10 and dansLaPeriode and (moisActuel != moisBudgetVA or anneeActuelle != anneeBudgetVA)
+    cagnotteVA += montantMensuel
+    moisBudgetVA := moisActuel
+    anneeBudgetVA := anneeActuelle
+
+if isStrat11 and dansLaPeriode and (moisActuel != moisBudgetATR or anneeActuelle != anneeBudgetATR)
+    cagnotteATR += montantMensuel
+    moisBudgetATR := moisActuel
+    anneeBudgetATR := anneeActuelle
+
+if isStrat12 and dansLaPeriode and (moisActuel != moisBudgetShannon or anneeActuelle != anneeBudgetShannon)
+    cashShannon += montantMensuel
+    totalInvesti += montantMensuel
+    moisBudgetShannon := moisActuel
+    anneeBudgetShannon := anneeActuelle
+
+if isStrat13 and dansLaPeriode and (moisActuel != moisBudgetWilliams or anneeActuelle != anneeBudgetWilliams)
+    cagnotteWilliams += montantMensuel
+    moisBudgetWilliams := moisActuel
+    anneeBudgetWilliams := anneeActuelle
+
+if isStrat14 and dansLaPeriode and (moisActuel != moisBudgetStoch or anneeActuelle != anneeBudgetStoch)
+    cagnotteStoch += montantMensuel
+    moisBudgetStoch := moisActuel
+    anneeBudgetStoch := anneeActuelle
+
+if isStrat8 and (stFlipCashMode or stLongShortMode) and dansLaPeriode and (moisActuel != moisBudgetSupertrendFlow or anneeActuelle != anneeBudgetSupertrendFlow)
+    cashSupertrendFlow += montantMensuel
+    totalInvesti += montantMensuel
+    moisBudgetSupertrendFlow := moisActuel
+    anneeBudgetSupertrendFlow := anneeActuelle
+
+if isStrat15 and dansLaPeriode and (moisActuel != moisBudgetMM200 or anneeActuelle != anneeBudgetMM200)
+    cashMM200 += montantMensuel
+    totalInvesti += montantMensuel
+    moisBudgetMM200 := moisActuel
+    anneeBudgetMM200 := anneeActuelle
+
+investiCeMoisRSI = moisActuel == moisInvestRSI and anneeActuelle == anneeInvestRSI
+investiCeMoisMACD = moisActuel == moisInvestMACD and anneeActuelle == anneeInvestMACD
+investiCeMoisFGI = moisActuel == moisInvestFGI and anneeActuelle == anneeInvestFGI
+investiCeMoisBB = moisActuel == moisInvestBB and anneeActuelle == anneeInvestBB
+investiCeMoisST = moisActuel == moisInvestST and anneeActuelle == anneeInvestST
+investiCeMoisHR = moisActuel == moisInvestHR and anneeActuelle == anneeInvestHR
+investiCeMoisATR = moisActuel == moisInvestATR and anneeActuelle == anneeInvestATR
+investiCeMoisWilliams = moisActuel == moisInvestWilliams and anneeActuelle == anneeInvestWilliams
+investiCeMoisStoch = moisActuel == moisInvestStoch and anneeActuelle == anneeInvestStoch
+investiCeMoisStrat1 = moisActuel == dernierMoisAchat and anneeActuelle == derniereAnnee
+moisTraiteValueAveraging = moisActuel == moisTraiteVA and anneeActuelle == anneeTraiteVA
+dejaTraiteShannon = moisActuel == moisTraiteShannon and anneeActuelle == anneeTraiteShannon
+
+// Si le jour choisi tombe un week-end/jour férié, on achète la première bougie disponible après ce jour.
+achatStrat1 = isStrat1 and nouveauJour and dayofmonth >= jourDCA and not investiCeMoisStrat1
+achatStrat2 = isStrat2 and isJourHebdo and nouveauJour and achatsHebdoMois < 4
+achatStrat3 = isStrat3 and isJourDailyUnique
+achatStrat4 = isStrat4 and rsiRecrossHaussier and not investiCeMoisRSI and cagnotteRSI > 0
+achatStrat5 = isStrat5 and macdRecrossHaussierOversold and not investiCeMoisMACD and cagnotteMACD > 0
+achatStrat6 = isStrat6 and fgi < fearGreedThreshold and not investiCeMoisFGI and cagnotteFGI > 0
+achatStrat7 = isStrat7 and close < bbLower and not investiCeMoisBB and cagnotteBB > 0
+achatStrat8 = isStrat8 and not stFlipCashMode and not stLongShortMode and stFlipVert and not investiCeMoisST and cagnotteST > 0
+achatStrat9 = isStrat9 and hashRibbonsBuy and not investiCeMoisHR and cagnotteHR > 0
+achatStrat11 = isStrat11 and nouveauJour and dayofmonth >= jourDCA and not investiCeMoisATR and cagnotteATR > 0
+achatStrat13 = isStrat13 and williamsRecrossHaussier and not investiCeMoisWilliams and cagnotteWilliams > 0
+achatStrat14 = isStrat14 and stochRecrossHaussier and not investiCeMoisStoch and cagnotteStoch > 0
+stFlipRouge = stDirection[1] < stDirection and stDirection > 0
+triggerShannon = isStrat12 and nouveauJour and dayofmonth >= jourDCA and not dejaTraiteShannon and dansLaPeriode and not forceCloseAll
+triggerMoisVA = isStrat10 and nouveauJour and dayofmonth >= jourDCA and not moisTraiteValueAveraging and dansLaPeriode and not forceCloseAll
+if triggerMoisVA
+    valeurCibleVA := valeurCibleVA == 0.0 ? montantMensuel : (valeurCibleVA + montantMensuel)
+    moisTraiteVA := moisActuel
+    anneeTraiteVA := anneeActuelle
+
+valeurPortefeuilleActuelle = totalUnites * close
+investissementRequisVA = math.max(0.0, valeurCibleVA - valeurPortefeuilleActuelle)
+montantMinVA = math.min(cagnotteVA, montantMensuel * vaMinInvestPct / 100.0)
+montantCibleVA = math.min(cagnotteVA, investissementRequisVA)
+montantVA = math.max(montantMinVA, montantCibleVA)
+achatStrat10 = isStrat10 and triggerMoisVA and montantVA > 0 and not na(close) and close > 0
+montantATRTheorique = montantMensuel * atrBudgetMultiplier
+montantATR = math.min(cagnotteATR, montantATRTheorique)
+targetBtcPct = shannonTargetPct / 100.0
+btcValueShannon = strategy.position_size * close
+portfolioValueShannon = btcValueShannon + cashShannon
+targetBtcValueShannon = portfolioValueShannon * targetBtcPct
+shannonDiffValue = targetBtcValueShannon - btcValueShannon
+shannonBuyValue = triggerShannon and shannonDiffValue > 0 ? math.min(cashShannon, shannonDiffValue) : 0.0
+shannonSellValue = triggerShannon and shannonAllowSell and shannonDiffValue < 0 ? math.min(-shannonDiffValue, btcValueShannon) : 0.0
+achatStrat12 = isStrat12 and shannonBuyValue > 0
+
+achatSignal = (achatStrat1 or achatStrat2 or achatStrat3 or achatStrat4 or achatStrat5 or achatStrat6 or achatStrat7 or achatStrat8 or achatStrat9 or achatStrat10 or achatStrat11 or achatStrat12 or achatStrat13 or achatStrat14) and dansLaPeriode and not forceCloseAll and not na(close) and close > 0
+
+montantOrdre = achatStrat1 ? montantMensuel : achatStrat2 ? (montantMensuel / 4.0) : achatStrat3 ? (montantMensuel / f_daysInMonth(anneeActuelle, moisActuel)) : achatStrat4 ? cagnotteRSI : achatStrat5 ? cagnotteMACD : achatStrat6 ? cagnotteFGI : achatStrat7 ? cagnotteBB : achatStrat8 ? cagnotteST : achatStrat9 ? cagnotteHR : achatStrat10 ? montantVA : achatStrat11 ? montantATR : achatStrat13 ? cagnotteWilliams : achatStrat14 ? cagnotteStoch : 0.0
+
+if achatSignal and not isStrat12
+    compteurDCA := compteurDCA + 1
+    qtyAchat = montantOrdre / close
+    totalInvesti := totalInvesti + montantOrdre
+    totalUnites := totalUnites + qtyAchat
+    prixMoyen := totalInvesti / totalUnites
+
+    if achatStrat1
+        dernierMoisAchat := moisActuel
+        derniereAnnee := anneeActuelle
+    if achatStrat2
+        achatsHebdoMois := achatsHebdoMois + 1
+    if achatStrat3
+        dernierJourDaily := jourActuel
+        dernierMoisDaily := moisActuel
+        derniereAnneeDaily := anneeActuelle
+    if achatStrat4
+        cagnotteRSI := 0.0
+        moisInvestRSI := moisActuel
+        anneeInvestRSI := anneeActuelle
+    if achatStrat5
+        cagnotteMACD := 0.0
+        moisInvestMACD := moisActuel
+        anneeInvestMACD := anneeActuelle
+    if achatStrat6
+        cagnotteFGI := 0.0
+        moisInvestFGI := moisActuel
+        anneeInvestFGI := anneeActuelle
+    if achatStrat7
+        cagnotteBB := 0.0
+        moisInvestBB := moisActuel
+        anneeInvestBB := anneeActuelle
+    if achatStrat8
+        cagnotteST := 0.0
+        moisInvestST := moisActuel
+        anneeInvestST := anneeActuelle
+    if achatStrat9
+        cagnotteHR := 0.0
+        moisInvestHR := moisActuel
+        anneeInvestHR := anneeActuelle
+    if achatStrat10
+        cagnotteVA := math.max(0.0, cagnotteVA - montantVA)
+    if achatStrat11
+        moisInvestATR := moisActuel
+        anneeInvestATR := anneeActuelle
+        cagnotteATR := math.max(0.0, cagnotteATR - montantATR)
+    if achatStrat13
+        moisInvestWilliams := moisActuel
+        anneeInvestWilliams := anneeActuelle
+        cagnotteWilliams := 0.0
+    if achatStrat14
+        moisInvestStoch := moisActuel
+        anneeInvestStoch := anneeActuelle
+        cagnotteStoch := 0.0
+
+    strategy.entry("DCA #" + str.tostring(compteurDCA), strategy.long, qty=qtyAchat, comment="DCA " + str.tostring(montantOrdre, "#.##") + "$", alert_message=webhookMessage)
+
+if triggerShannon and isStrat12 and close > 0
+    moisTraiteShannon := moisActuel
+    anneeTraiteShannon := anneeActuelle
+    if shannonBuyValue > 0
+        compteurDCA := compteurDCA + 1
+        qtyBuyShannon = shannonBuyValue / close
+        strategy.entry("DCA #" + str.tostring(compteurDCA), strategy.long, qty=qtyBuyShannon, comment="Shannon Buy", alert_message=webhookMessage)
+        cashShannon := math.max(0.0, cashShannon - shannonBuyValue)
+    if shannonSellValue > 0
+        qtySellShannon = shannonSellValue / close
+        strategy.order("Shannon Sell " + str.tostring(bar_index), strategy.short, qty=qtySellShannon, comment="Shannon Rebalance Sell")
+        cashShannon := cashShannon + shannonSellValue
+
+if isStrat12
+    totalUnites := math.max(strategy.position_size, 0)
+    prixMoyen := strategy.position_size > 0 ? strategy.position_avg_price : na
+
+if isStrat8 and stFlipCashMode and not stLongShortMode and close > 0
+    if stFlipRouge and strategy.position_size > 0
+        cashSupertrendFlow += strategy.position_size * close
+        strategy.close_all(comment="Supertrend Rouge", immediately=true)
+    if stDirection < 0 and cashSupertrendFlow > 0 and not forceCloseAll and dansLaPeriode
+        compteurDCA += 1
+        qtyBuySTFlow = cashSupertrendFlow / close
+        strategy.entry("DCA #" + str.tostring(compteurDCA), strategy.long, qty=qtyBuySTFlow, comment="Supertrend Vert", alert_message=webhookMessage)
+        cashSupertrendFlow := 0.0
+    totalUnites := math.max(strategy.position_size, 0)
+    prixMoyen := strategy.position_size > 0 ? strategy.position_avg_price : na
+
+if isStrat8 and stLongShortMode and close > 0 and not forceCloseAll and dansLaPeriode
+    qtyFlip = cashSupertrendFlow > 0 ? (cashSupertrendFlow / close) : 0.0
+    if stFlipVert and qtyFlip > 0
+        if strategy.position_size < 0
+            strategy.close_all(comment="Flip Long", immediately=true)
+        strategy.entry("ST Long", strategy.long, qty=qtyFlip, comment="ST Flip Long", alert_message=webhookMessage)
+    if stFlipRouge and qtyFlip > 0
+        if strategy.position_size > 0
+            strategy.close_all(comment="Flip Short", immediately=true)
+        strategy.entry("ST Short", strategy.short, qty=qtyFlip, comment="ST Flip Short", alert_message=webhookMessage)
+
+if isStrat15 and close > 0
+    if not isBullMM200 and strategy.position_size > 0
+        cashMM200 += strategy.position_size * close
+        strategy.close_all(comment="MM200 Bear", immediately=true)
+    if isBullMM200 and cashMM200 > 0 and not forceCloseAll and dansLaPeriode
+        compteurDCA += 1
+        qtyBuyMM200 = cashMM200 / close
+        strategy.entry("DCA #" + str.tostring(compteurDCA), strategy.long, qty=qtyBuyMM200, comment="MM200 Bull", alert_message=webhookMessage)
+        cashMM200 := 0.0
+    totalUnites := math.max(strategy.position_size, 0)
+    prixMoyen := strategy.position_size > 0 ? strategy.position_avg_price : na
+
+// ──────────────────────────────────────────────────────────────────────────────
+// AFFICHAGE PRIX MOYEN D'ACQUISITION
+// ──────────────────────────────────────────────────────────────────────────────
+prixMoyenPlot = totalUnites > 0 ? prixMoyen : na
+plot((isStrat1 or isStrat2 or isStrat3 or isStrat4 or isStrat5 or isStrat6 or isStrat7 or isStrat8 or isStrat9 or isStrat10 or isStrat11 or isStrat12 or isStrat13 or isStrat14 or isStrat15) ? prixMoyenPlot : na, title="Prix Moyen d'Acquisition", color=color.new(color.orange, 0), linewidth=2, style=plot.style_stepline)
+
+var label lblPrixMoyen = na
+var label lblPnl = na
+if barstate.islast and (isStrat1 or isStrat2 or isStrat3 or isStrat4 or isStrat5 or isStrat6 or isStrat7 or isStrat8 or isStrat9 or isStrat10 or isStrat11 or isStrat12 or isStrat13 or isStrat14 or isStrat15) and totalUnites > 0
+    if not na(lblPrixMoyen)
+        label.delete(lblPrixMoyen)
+    lblPrixMoyen := label.new(bar_index + 3, prixMoyen, str.tostring(prixMoyen, "#,##0.02") + " $", style=label.style_label_left, color=color.new(color.orange, 20), textcolor=color.white, size=size.normal)
+
+    _pnl = (totalUnites * close) - totalInvesti
+    _pnlPct = totalInvesti > 0 ? (_pnl / totalInvesti) * 100 : 0.0
+    _couleur = _pnl >= 0 ? color.new(color.lime, 20) : color.new(color.red, 20)
+    _signe = _pnl >= 0 ? "+" : ""
+    _txtPnl = "PnL\n" + _signe + str.tostring(_pnl, "#,##0.00") + " $\n" + _signe + str.tostring(_pnlPct, "#,##0.02") + " %"
+    if not na(lblPnl)
+        label.delete(lblPnl)
+    lblPnl := label.new(bar_index + 3, close, _txtPnl, style=label.style_label_left, color=_couleur, textcolor=color.white, size=size.normal)
+
+// ──────────────────────────────────────────────────────────────────────────────
+// AFFICHAGE MARQUEURS D'ACHAT
+// ──────────────────────────────────────────────────────────────────────────────
+plotshape(achatSignal, title="Achat DCA", style=shape.triangleup, location=location.belowbar, color=color.new(color.green, 0), size=size.small, text="DCA")
+
+// ──────────────────────────────────────────────────────────────────────────────
+// FERMETURE DE TOUTES LES POSITIONS
+// ──────────────────────────────────────────────────────────────────────────────
+if forceCloseAll and strategy.position_size > 0
+    if isStrat12
+        shannonFinalCash := cashShannon
+        shannonFinalBtcValue := strategy.position_size * close
+    unitesVenduesFinal := math.abs(strategy.position_size)
+    strategy.cancel_all()
+    strategy.close_all(comment="Close All", immediately=true)
+
+// ──────────────────────────────────────────────────────────────────────────────
+// TABLEAU RECAPITULATIF
+// ──────────────────────────────────────────────────────────────────────────────
+f_dateToStr(ts) =>
+    str.tostring(dayofmonth(ts), "00") + "/" + str.tostring(month(ts), "00") + "/" + str.tostring(year(ts))
+
+var table encart = table.new(position.top_right, 1, 12, bgcolor=color.new(color.black, 75), border_width=1, border_color=color.new(color.blue, 20))
+
+pnl = isStrat12 ? ((((forceCloseAll and strategy.position_size > 0) ? 0.0 : strategy.position_size * close) + ((forceCloseAll and strategy.position_size > 0) ? (cashShannon + strategy.position_size * close) : cashShannon)) - totalInvesti) : isStrat8 and stFlipCashMode and not stLongShortMode ? ((((forceCloseAll and strategy.position_size > 0) ? 0.0 : strategy.position_size * close) + ((forceCloseAll and strategy.position_size > 0) ? (cashSupertrendFlow + strategy.position_size * close) : cashSupertrendFlow)) - totalInvesti) : isStrat15 ? ((((forceCloseAll and strategy.position_size > 0) ? 0.0 : strategy.position_size * close) + ((forceCloseAll and strategy.position_size > 0) ? (cashMM200 + strategy.position_size * close) : cashMM200)) - totalInvesti) : ((totalUnites * close) - totalInvesti)
+pnlPct = totalInvesti > 0 ? (pnl / totalInvesti) * 100 : 0.0
+couleurPnl = pnl >= 0 ? color.lime : color.red
+sommeActuelle = totalInvesti + pnl
+dateRangeTexte = useDateFilter ? (f_dateToStr(dateDebut) + " → " + f_dateToStr(dateFin)) : "Toutes les dates"
+btcValueShannonEncart = (forceCloseAll and isStrat12 and strategy.position_size > 0) ? 0.0 : strategy.position_size * close
+cashShannonEncart = (forceCloseAll and isStrat12 and strategy.position_size > 0) ? (cashShannon + strategy.position_size * close) : cashShannon
+portfolioShannonEncart = btcValueShannonEncart + cashShannonEncart
+allocBtcPctShannon = portfolioShannonEncart > 0 ? (btcValueShannonEncart / portfolioShannonEncart) * 100 : 0.0
+cashFinalShannonAffiche = isStrat12 ? (na(shannonFinalCash) ? cashShannonEncart : shannonFinalCash) : na
+btcFinalShannonAffiche = isStrat12 ? (na(shannonFinalBtcValue) ? btcValueShannonEncart : shannonFinalBtcValue) : na
+portfolioFinalShannonAffiche = isStrat12 ? (cashFinalShannonAffiche + btcFinalShannonAffiche) : na
+allocBtcFinalShannonAffiche = isStrat12 and portfolioFinalShannonAffiche > 0 ? (btcFinalShannonAffiche / portfolioFinalShannonAffiche) * 100 : na
+cashAffiche14 = isStrat8 and stFlipCashMode and not stLongShortMode and ((stDirection < 0) or (forceCloseAll and strategy.position_size > 0)) ? 0.0 : ((forceCloseAll and strategy.position_size > 0) ? (cashSupertrendFlow + math.max(strategy.position_size, 0) * close) : cashSupertrendFlow)
+btcValueAffiche14 = isStrat8 and stFlipCashMode and not stLongShortMode and ((stDirection < 0) or (forceCloseAll and strategy.position_size > 0)) ? (math.max(strategy.position_size, 0) * close + cashSupertrendFlow) : (math.max(strategy.position_size, 0) * close)
+cashAffiche15 = isStrat15 ? ((forceCloseAll and strategy.position_size > 0) ? (cashMM200 + math.max(strategy.position_size, 0) * close) : cashMM200) : na
+btcValueAffiche15 = isStrat15 ? ((forceCloseAll and strategy.position_size > 0) ? 0.0 : (math.max(strategy.position_size, 0) * close)) : na
+btcValueActuelle = isStrat12 ? btcValueShannonEncart : isStrat8 and stFlipCashMode and not stLongShortMode ? btcValueAffiche14 : isStrat15 ? btcValueAffiche15 : math.max(strategy.position_size, 0) * close
+lumpSumValue = not na(prixDebutBacktest) and prixDebutBacktest > 0 ? (totalInvesti / prixDebutBacktest) * close : na
+
+table.cell(encart, 0, 0, "Strategie: " + strategyChoice, text_color=color.white, text_size=size.normal, bgcolor=color.new(color.blue, 60))
+table.cell(encart, 0, 1, "Range: " + dateRangeTexte, text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 2, "Somme investie: " + str.tostring(totalInvesti, "#,##0.00") + " $", text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 3, "Somme actuelle: " + str.tostring(sommeActuelle, "#,##0.00") + " $", text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 4, "PNL $: " + str.tostring(pnl, "#,##0.00") + " $", text_color=couleurPnl, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 5, "PNL %: " + str.tostring(pnlPct, "#,##0.02") + " %", text_color=couleurPnl, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 6, "Prix moyen: " + str.tostring(prixMoyen, "#,##0.02") + " $", text_color=color.orange, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 7, "Quantite: " + str.tostring(unitesVenduesFinal, "#,##0.########"), text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 8, isStrat12 ? ("Cash final: " + str.tostring(cashFinalShannonAffiche, "#,##0.00") + " $") : isStrat8 and stFlipCashMode and not stLongShortMode ? ("Cash restant: " + str.tostring(cashAffiche14, "#,##0.00") + " $") : isStrat15 ? ("Cash restant: " + str.tostring(cashAffiche15, "#,##0.00") + " $") : "", text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 9, isStrat12 ? ("Allocation BTC finale: " + str.tostring(allocBtcFinalShannonAffiche, "#,##0.02") + " %") : "", text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 10, isStrat12 ? ("BTC final: " + str.tostring(btcFinalShannonAffiche, "#,##0.00") + " $") : ("Valeur BTC actuelle: " + str.tostring(btcValueActuelle, "#,##0.00") + " $"), text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+table.cell(encart, 0, 11, "Lump Sum: " + str.tostring(lumpSumValue, "#,##0.00") + " $", text_color=color.white, text_size=size.normal, bgcolor=color.new(color.black, 20))
+
+// ──────────────────────────────────────────────────────────────────────────────
+// ALERTE WEBHOOK
+// ──────────────────────────────────────────────────────────────────────────────
+alertcondition(achatSignal, title="DCA Achat Signal", message="{{strategy.order.action}} | {{ticker}} | Prix: {{close}} | Qty: {{strategy.order.contracts}}")
